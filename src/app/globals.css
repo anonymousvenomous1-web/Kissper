@@ -440,28 +440,45 @@ button:disabled {
 
 .primary-button {
   position: relative;
+  isolation: isolate;
   min-height: 48px;
   padding: 0 18px;
-  border: 1px solid transparent;
+  border: 1.5px solid transparent;
   border-radius: 10px;
-  background:
-    linear-gradient(rgba(7, 11, 14, 0.25), rgba(7, 11, 14, 0.25)) padding-box,
-    linear-gradient(105deg, #448dff, #45e7c7) border-box;
-  color: #d7fff4;
+  background: transparent;
+  color: #ffffff;
   font-size: 14px;
   font-weight: 650;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  transition: color 140ms ease, filter 140ms ease, transform 140ms ease;
+  transition: color 140ms ease, filter 140ms ease, transform 140ms ease, background 140ms ease;
+}
+
+.primary-button::before {
+  content: "";
+  position: absolute;
+  inset: -1.5px;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: linear-gradient(105deg, #448dff, #45e7c7);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: -1;
 }
 
 .primary-button:hover:not(:disabled) {
   filter: brightness(1.12);
   transform: translateY(-1px);
   color: #ffffff;
-  background:
-    linear-gradient(rgba(25, 73, 77, 0.25), rgba(25, 73, 77, 0.25)) padding-box,
-    linear-gradient(105deg, #70acff, #73ffdc) border-box;
+  background: rgba(67, 224, 195, 0.08);
+}
+
+.primary-button:hover:not(:disabled)::before {
+  background: linear-gradient(105deg, #70acff, #73ffdc);
 }
 
 .primary-button:active:not(:disabled) {
