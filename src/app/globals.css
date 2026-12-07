@@ -363,6 +363,7 @@ button:disabled {
 }
 
 .form-panel {
+  height: 550px;
   padding: 26px;
 }
 
@@ -515,6 +516,7 @@ button:disabled {
 
 .result-panel {
   display: flex;
+  height: 550px;
   min-height: 520px;
   flex-direction: column;
 }
@@ -604,7 +606,7 @@ button:disabled {
   min-height: 350px;
   flex: 1;
   overflow: auto;
-  background: rgba(4, 10, 12, 0.8);
+  background: transparent;
 }
 
 .empty-state {
@@ -658,7 +660,8 @@ button:disabled {
 
 .asset-panel {
   display: flex;
-  max-height: 520px;
+  height: 550px;
+  max-height: 550px;
   flex-direction: column;
   overflow: hidden;
 }
@@ -669,7 +672,8 @@ button:disabled {
 }
 
 .asset-panel__body {
-  min-height: 190px;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
 }
 
