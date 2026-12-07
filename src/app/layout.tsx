@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Kissper | Public page HTML scraper",
-  description: "Fetch a public web page and inspect its HTML source or a selected element.",
+  title: "Kissper | Public page source scraper",
+  description: "Fetch a public web page and inspect its HTML, CSS, and JavaScript source.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

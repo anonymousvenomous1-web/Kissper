@@ -12,7 +12,7 @@ The application is designed for quick inspection of public web pages. It support
 
 The workbench provides two connected views:
 
-- **Scrape:** Submit a public HTTP or HTTPS URL, optionally narrow the result with a CSS selector, and inspect the returned HTML.
+- **Scrape:** Submit a public HTTP or HTTPS URL, optionally narrow the HTML result with a CSS selector, and inspect HTML, CSS, and JavaScript in separate panes.
 - **Run history:** Review requests made during the current browser session and reload a previous URL and selector for another scrape.
 
 Each completed scrape includes the final response URL, HTTP status, response size, page title, heading outline, link count, image count, and missing-image-alt count. The raw HTML can also be downloaded as a `.html` file.
@@ -22,6 +22,7 @@ Each completed scrape includes the final response URL, HTTP status, response siz
 - Public URL validation with DNS and SSRF protection
 - Redirect handling for public HTTP and HTTPS pages
 - Optional CSS selector matching in the browser
+- Inline and linked CSS and JavaScript source collection
 - Page outline with document title and H1 to H4 headings
 - Image accessibility summary
 - HTML source download
@@ -77,4 +78,4 @@ public/                    Static assets
 
 The scraper is restricted to public HTTP and HTTPS targets. It rejects private or reserved network addresses, localhost hosts, credential-bearing URLs, non-standard ports, non-HTML responses, oversized responses, and requests that exceed the configured timeout.
 
-The response body is limited to 2 MB, redirects are limited to three hops, and an active request has a 15-second overall timeout.
+The HTML response is limited to 2 MB. Up to 12 external CSS or JavaScript assets can be fetched per scrape, each limited to 256 KB. Redirects are limited to three hops, and each scrape request has a 15-second overall timeout.

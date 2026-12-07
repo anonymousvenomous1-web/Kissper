@@ -6,6 +6,28 @@ type ScrapeResult = {
   html: string;
   finalUrl: string;
   statusCode: number;
+  styles: AssetSource[];
+  scripts: AssetSource[];
+};
+
+type AssetKind = "css" | "javascript";
+
+type AssetSource = {
+  label: string;
+  content: string;
+  error?: string;
+};
+
+type ScrapedAsset = {
+  url: string;
+  kind: AssetKind;
+  content: string;
+  error?: string;
+};
+
+type AssetRequest = {
+  url: string;
+  kind: AssetKind;
 };
 
 type HistoryEntry = {
@@ -44,10 +66,90 @@ function getOutline(markup: string): ResultOutline {
   };
 }
 
+function collectAssets(markup: string, finalUrl: string) {
+  const document = new DOMParser().parseFromString(markup, "text/html");
+  let baseUrl = finalUrl;
+  const baseHref = document.querySelector("base[href]")?.getAttribute("href");
+  if (baseHref) {
+    try {
+      baseUrl = new URL(baseHref, finalUrl).href;
+    } catch {
+      baseUrl = finalUrl;
+    }
+  }
+
+  const styles: AssetSource[] = Array.from(document.querySelectorAll("style"))
+    .map((element, index) => ({ label: `Inline style ${index + 1}`, content: element.textContent || "" }))
+    .filter((source) => source.content.trim());
+  const scripts: AssetSource[] = [];
+  const requests: AssetRequest[] = [];
+  const seen = new Set<string>();
+
+  const addRequest = (value: string, kind: AssetKind) => {
+    if (requests.length >= 12) return;
+    try {
+      const assetUrl = new URL(value, baseUrl);
+      if (assetUrl.protocol !== "http:" && assetUrl.protocol !== "https:") return;
+      assetUrl.hash = "";
+      const url = assetUrl.href;
+      const key = `${kind}:${url}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      requests.push({ url, kind });
+    } catch {
+      return;
+    }
+  };
+
+  document.querySelectorAll("link[rel~='stylesheet'][href]").forEach((element) => {
+    addRequest(element.getAttribute("href") || "", "css");
+  });
+
+  document.querySelectorAll("script").forEach((element, index) => {
+    const type = element.getAttribute("type")?.trim().toLowerCase();
+    const isJavaScript = !type || type === "module" || /^(text|application)\/(java|ecma)script(?:;|$)/.test(type);
+    const source = element.getAttribute("src");
+    if (source) {
+      if (isJavaScript) addRequest(source, "javascript");
+    } else if (isJavaScript) {
+      const content = element.textContent || "";
+      if (content.trim()) scripts.push({ label: `Inline script ${index + 1}`, content });
+    }
+  });
+
+  return { styles, scripts, requests };
+}
+
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function AssetPanel({ title, sources }: { title: string; sources: AssetSource[] }) {
+  return (
+    <section className="panel asset-panel" aria-label={`${title} source`}>
+      <div className="panel-heading">
+        <h2>{title}</h2>
+        <span className="panel-kicker">{sources.length} {sources.length === 1 ? "SOURCE" : "SOURCES"}</span>
+      </div>
+      <div className="asset-panel__body">
+        {sources.length ? sources.map((source, index) => (
+          <article className="asset-source" key={`${source.label}-${index}`}>
+            <div className="asset-source__heading">
+              <span>{source.label}</span>
+              <span>{source.error || formatBytes(new Blob([source.content]).size)}</span>
+            </div>
+            {source.error ? <p className="asset-source__error">{source.error}</p> : (
+              <pre className="source-code"><code>{source.content}</code></pre>
+            )}
+          </article>
+        )) : (
+          <p className="asset-panel__empty">No {title.toLowerCase()} found on this page.</p>
+        )}
+      </div>
+    </section>
+  );
 }
 
 function getPageLabel(url: string) {
@@ -317,7 +419,7 @@ export default function KissperConsole() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: targetUrl }),
       });
-      const payload = (await response.json()) as ScrapeResult & { error?: string };
+      const payload = (await response.json()) as { html: string; finalUrl: string; statusCode: number; error?: string };
 
       if (!response.ok) throw new Error(payload.error || "The page could not be fetched.");
 
@@ -334,9 +436,49 @@ export default function KissperConsole() {
         html = selectedElement.outerHTML;
       }
 
-      setResult({ ...payload, html });
+      const parsedAssets = collectAssets(payload.html, payload.finalUrl);
+      let fetchedAssets: ScrapedAsset[] = [];
+      let assetFetchFailed = false;
+      if (parsedAssets.requests.length) {
+        try {
+          const assetResponse = await fetch("/api/scrape", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ assets: parsedAssets.requests }),
+          });
+          if (assetResponse.ok) {
+            const assetPayload = (await assetResponse.json()) as { assets: ScrapedAsset[] };
+            fetchedAssets = assetPayload.assets;
+          } else {
+            assetFetchFailed = true;
+          }
+        } catch {
+          assetFetchFailed = true;
+        }
+      }
+
+      const externalAssets = assetFetchFailed
+        ? parsedAssets.requests.map((asset) => ({
+          url: asset.url,
+          kind: asset.kind,
+          content: "",
+          error: "External asset request failed.",
+        }))
+        : fetchedAssets;
+      const styles = [
+        ...parsedAssets.styles,
+        ...externalAssets.filter((asset) => asset.kind === "css").map((asset) => ({ label: asset.url, content: asset.content, error: asset.error })),
+      ];
+      const scripts = [
+        ...parsedAssets.scripts,
+        ...externalAssets.filter((asset) => asset.kind === "javascript").map((asset) => ({ label: asset.url, content: asset.content, error: asset.error })),
+      ];
+
+      setResult({ ...payload, html, styles, scripts });
       setResultTab("source");
-      setNotice(`HTML received with status ${payload.statusCode}.`);
+      setNotice(assetFetchFailed
+        ? `HTML received with status ${payload.statusCode}; external assets could not be fetched.`
+        : `Page source received with status ${payload.statusCode}.`);
       setHistory((previous) => [{
         id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
         url: payload.finalUrl,
@@ -419,10 +561,10 @@ export default function KissperConsole() {
             <div className="page-heading">
               <div>
                 <p className="eyebrow">KISSPER / OPERATOR CONSOLE</p>
-                <h1>{view === "scrape" ? "Scrape public page HTML." : "Run history."}</h1>
+                <h1>{view === "scrape" ? "Scrape public page source." : "Run history."}</h1>
                 <p className="page-heading__copy">
                   {view === "scrape"
-                    ? "Pull the full source from a public URL, or isolate one element with a CSS selector."
+                    ? "Pull HTML, CSS, and JavaScript from a public URL, or isolate one HTML element with a CSS selector."
                     : "Recent requests stay in this browser session. Select one to load its URL and selector."}
                 </p>
               </div>
@@ -465,14 +607,14 @@ export default function KissperConsole() {
                 </div>
                 {error && <p className="field-error" role="alert">{error}</p>}
                 <button className="primary-button" type="submit" disabled={loading || !url.trim()}>
-                  {loading ? "Fetching HTML..." : "Scrape HTML"}
+                  {loading ? "Fetching page..." : "Scrape page"}
                 </button>
                 <p className="request-note" aria-live="polite">
                   {loading ? "Connecting to the public page. This can take a few seconds." : notice}
                 </p>
               </form>
               <p className="policy-line" aria-label="Request limits">
-                <span>GET only</span><span>Public hosts</span><span>2 MB response cap</span>
+                <span>GET only</span><span>Public hosts</span><span>2 MB HTML cap</span><span>12 assets / 256 KB each</span>
               </p>
             </section>
 
@@ -528,6 +670,10 @@ export default function KissperConsole() {
                 ) : null}
               </div>
             </section>
+            {result && <div className="asset-panels">
+              <AssetPanel title="CSS" sources={result.styles} />
+              <AssetPanel title="JavaScript" sources={result.scripts} />
+            </div>}
               </div>
             ) : (
               <section className="panel history-panel" aria-labelledby="history-heading">
