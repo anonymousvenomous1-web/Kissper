@@ -5,9 +5,13 @@ import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_ASSET_BYTES = 256 * 1024;
+const MAX_ASSETS = 12;
 const MAX_REDIRECTS = 3;
 const REQUEST_TIMEOUT_MS = 8_000;
 const TOTAL_TIMEOUT_MS = 15_000;
+
+type AssetKind = "css" | "javascript";
 
 class ScrapeError extends Error {
   status: number;
@@ -91,7 +95,7 @@ async function validateTarget(target: URL) {
   return publicAddress;
 }
 
-function readPublicPage(target: URL, address: string, family: number, signal: AbortSignal) {
+function readPublicPage(target: URL, address: string, family: number, signal: AbortSignal, maxBytes = MAX_RESPONSE_BYTES) {
   return new Promise<{ statusCode: number; contentType: string; body: string; location?: string }>((resolve, reject) => {
     const pinnedLookup: LookupFunction = (_hostname, _options, callback) => {
       if (typeof _options === "object" && _options !== null && "all" in _options && _options.all) {
@@ -103,8 +107,8 @@ function readPublicPage(target: URL, address: string, family: number, signal: Ab
     const request = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
       method: "GET",
       headers: {
-        Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-        "User-Agent": "Kissper HTML reader",
+        Accept: "*/*",
+        "User-Agent": "Kissper public page reader",
       },
       lookup: pinnedLookup,
     });
@@ -141,9 +145,9 @@ function readPublicPage(target: URL, address: string, family: number, signal: Ab
       }
 
       const declaredLength = Number(response.headers["content-length"] || 0);
-      if (declaredLength > MAX_RESPONSE_BYTES) {
+      if (declaredLength > maxBytes) {
         response.destroy();
-        finishWithError(new ScrapeError("The page is larger than the 2 MB response limit.", 413));
+        finishWithError(new ScrapeError("The response exceeds its size limit.", 413));
         return;
       }
 
@@ -151,9 +155,9 @@ function readPublicPage(target: URL, address: string, family: number, signal: Ab
       let totalBytes = 0;
       response.on("data", (chunk: Buffer) => {
         totalBytes += chunk.length;
-        if (totalBytes > MAX_RESPONSE_BYTES) {
+        if (totalBytes > maxBytes) {
           response.destroy();
-          finishWithError(new ScrapeError("The page is larger than the 2 MB response limit.", 413));
+          finishWithError(new ScrapeError("The response exceeds its size limit.", 413));
           return;
         }
         chunks.push(chunk);
@@ -173,17 +177,83 @@ function readPublicPage(target: URL, address: string, family: number, signal: Ab
   });
 }
 
+async function fetchAsset(asset: { url: string; kind: AssetKind }, signal: AbortSignal) {
+  let target: URL;
+  try {
+    target = new URL(asset.url);
+  } catch {
+    throw new ScrapeError("The asset URL is invalid.");
+  }
+
+  for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
+    const address = await validateTarget(target);
+    const response = await readPublicPage(target, address.address, address.family, signal, MAX_ASSET_BYTES);
+
+    if (response.location) {
+      if (redirectCount === MAX_REDIRECTS) {
+        throw new ScrapeError("The asset redirected too many times.", 502);
+      }
+      const nextTarget = new URL(response.location, target);
+      if (target.protocol === "https:" && nextTarget.protocol !== "https:") {
+        throw new ScrapeError("An HTTPS asset cannot redirect to an insecure HTTP asset.", 502);
+      }
+      target = nextTarget;
+      continue;
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw new ScrapeError(`The asset returned HTTP ${response.statusCode}.`, 502);
+    }
+    if (/^text\/html(?:;|$)/i.test(response.contentType)) {
+      throw new ScrapeError("The asset URL returned an HTML document.", 415);
+    }
+    return { url: asset.url, kind: asset.kind, content: response.body };
+  }
+
+  throw new ScrapeError("The asset could not be fetched.", 502);
+}
+
 export async function POST(request: Request) {
   const contentLength = Number(request.headers.get("content-length") || 0);
-  if (contentLength > 4_096) {
+  if (contentLength > 32_768) {
     return Response.json({ error: "The request is too large." }, { status: 413 });
   }
 
-  let input: { url?: unknown };
+  let input: { url?: unknown; assets?: unknown };
   try {
     input = await request.json();
   } catch {
     return Response.json({ error: "Send a valid page URL." }, { status: 400 });
+  }
+
+  if (Array.isArray(input.assets)) {
+    if (input.assets.length > MAX_ASSETS) {
+      return Response.json({ error: `A maximum of ${MAX_ASSETS} external assets can be fetched per request.` }, { status: 413 });
+    }
+    if (!input.assets.every((asset) =>
+      typeof asset === "object" && asset !== null &&
+      "url" in asset && typeof asset.url === "string" && asset.url.length <= 2_048 &&
+      "kind" in asset && (asset.kind === "css" || asset.kind === "javascript")
+    )) {
+      return Response.json({ error: "The asset request is invalid." }, { status: 400 });
+    }
+
+    const assets = input.assets as { url: string; kind: AssetKind }[];
+    const signal = AbortSignal.timeout(TOTAL_TIMEOUT_MS);
+    const results = await Promise.all(assets.map(async (asset) => {
+      try {
+        return await fetchAsset(asset, signal);
+      } catch (caught) {
+        return {
+          url: asset.url,
+          kind: asset.kind,
+          content: "",
+          error: caught instanceof ScrapeError ? caught.message : "The asset could not be reached.",
+        };
+      }
+    }));
+
+    return Response.json({ assets: results }, { headers: { "Cache-Control": "no-store" } });
   }
 
   if (typeof input.url !== "string" || input.url.length > 2_048) {
